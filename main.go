@@ -7,11 +7,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
 
+	"github.com/csmith/slogflags"
 	"github.com/greboid/dns-dashboard/internal/config"
 	"github.com/greboid/dns-dashboard/internal/diff"
 	"github.com/greboid/dns-dashboard/internal/dns"
@@ -29,9 +30,11 @@ func main() {
 	wildcardTypes := flag.String("wildcard-types", "A,RRCLONE", "with -pull, comma-separated record types eligible for wildcard (names-list) snippets")
 	mergeSnippets := flag.Bool("merge-snippets", true, "with -pull, also combine snippets referenced by the same set of domains into one")
 	flag.Parse()
+	slogflags.Logger(slogflags.WithSetDefault(true))
 
 	if *apiUser == "" || *apiKey == "" {
-		log.Fatal("both -api-user and -api-key flags are required")
+		slog.Error("Both -api-user and -api-key flags are required")
+		os.Exit(1)
 	}
 
 	client := dns.NewClient(*apiUser, *apiKey)
@@ -39,14 +42,16 @@ func main() {
 
 	if *pullMode {
 		if err := runPull(ctx, client, *configPath, *force, *minShared, parseTypes(*wildcardTypes), *mergeSnippets); err != nil {
-			log.Fatalf("pull: %v", err)
+			slog.Error("Unable to pull", "error", err)
+			os.Exit(1)
 		}
 		return
 	}
 
 	cfg, err := config.Load(*configPath)
 	if err != nil {
-		log.Fatalf("loading config: %v", err)
+		slog.Error("Unable to load config", "error", err)
+		os.Exit(1)
 	}
 	runDiffMode(ctx, client, cfg)
 }
@@ -199,11 +204,12 @@ func collectDomainDiffs(ctx context.Context, cfg *config.File, client *dns.Clien
 	for _, name := range domains {
 		desired, err := cfg.ExpandRecords(name)
 		if err != nil {
-			log.Fatalf("expanding domain %s: %v", name, err)
+			slog.Error("Unable to expand domain", "domain", name, "error", err)
+			os.Exit(1)
 		}
 		records, err := client.GetRecords(ctx, name)
 		if err != nil {
-			log.Printf("error fetching records for %s: %v", name, err)
+			slog.Error("Unable to fetch records", "domain", name, "error", err)
 			continue
 		}
 		dr := diff.Compare(desired, records)
@@ -239,7 +245,7 @@ func removeExtraRecords(ctx context.Context, client *dns.Client, d diff.Diff) {
 	for _, r := range d.Extra {
 		fmt.Fprintf(os.Stdout, "  Removing %s %s %s\n", r.Name, r.Type, r.Content)
 		if err := client.RemoveRecord(ctx, d.Domain, r.ID); err != nil {
-			log.Printf("    error removing record: %v", err)
+			slog.Error("Unable to remove record", "domain", d.Domain, "id", r.ID, "error", err)
 		}
 	}
 }
@@ -255,7 +261,7 @@ func addMissingRecords(ctx context.Context, client *dns.Client, d diff.Diff) {
 			Priority: r.Priority,
 		})
 		if err != nil {
-			log.Printf("    error adding record: %v", err)
+			slog.Error("Unable to add record", "domain", d.Domain, "name", r.Name, "type", r.Type, "error", err)
 			continue
 		}
 		if id != nil && *id != 0 {
@@ -276,7 +282,7 @@ func verifyDomains(ctx context.Context, cfg *config.File, client *dns.Client, to
 		printRemainingDiff(os.Stdout, d)
 	}
 	if still > 0 {
-		log.Printf("%d domain(s) still differ from the config after applying", still)
+		slog.Warn("Domains still differ from the config after applying", "count", still)
 	}
 }
 
